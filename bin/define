@@ -1,0 +1,858 @@
+#!/usr/bin/env bash
+#
+# DEFINE v2.0.0 - Advanced Offline Dictionary Tool
+# https://github.com/sazardev/define
+#
+# Uses WordNet, aspell, hunspell for comprehensive word analysis
+# Includes word catalog exploration with pagination
+#
+# License: MIT
+# Author: sazardev
+#
+
+set -euo pipefail
+
+VERSION="2.0.0"
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+MAGENTA='\033[0;35m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+DIM='\033[2m'
+NC='\033[0m' # No Color
+
+# Default page size
+PAGE_SIZE=10
+
+# WordNet data directory
+WN_DATA="/usr/share/wordnet"
+
+# Check if WordNet is installed
+check_dependencies() {
+    if ! command -v wn &>/dev/null; then
+        echo -e "${RED}Error: WordNet is not installed.${NC}"
+        echo -e "Please install it with: ${CYAN}sudo pacman -S wordnet${NC}"
+        echo -e "Or run: ${CYAN}./install.sh${NC} from the define repository"
+        exit 1
+    fi
+}
+
+# Print section header
+header() {
+    echo -e "\n${BOLD}${CYAN}━━━ $1 ━━━${NC}\n"
+}
+
+# Print subsection
+subheader() {
+    echo -e "${BOLD}${YELLOW}▸ $1${NC}"
+}
+
+# Check if word exists in WordNet
+word_exists() {
+    wn "$1" -over &>/dev/null
+}
+
+# Get all words from WordNet index files
+get_all_words() {
+    local pattern="${1:-}"
+    local pos="${2:-all}"
+    
+    local files=""
+    case "$pos" in
+        noun|n) files="$WN_DATA/index.noun" ;;
+        verb|v) files="$WN_DATA/index.verb" ;;
+        adj|a) files="$WN_DATA/index.adj" ;;
+        adv|r) files="$WN_DATA/index.adv" ;;
+        all|*) files="$WN_DATA/index.noun $WN_DATA/index.verb $WN_DATA/index.adj $WN_DATA/index.adv" ;;
+    esac
+    
+    if [[ -n "$pattern" ]]; then
+        cat $files 2>/dev/null | grep -v "^  " | awk '{print $1}' | grep -i "$pattern" | sort -u
+    else
+        cat $files 2>/dev/null | grep -v "^  " | awk '{print $1}' | sort -u
+    fi
+}
+
+# Count words matching pattern
+count_words() {
+    local pattern="${1:-}"
+    get_all_words "$pattern" | wc -l
+}
+
+# Browse/explore words with pagination
+browse_words() {
+    local pattern="${1:-}"
+    local page="${2:-1}"
+    local pos="${3:-all}"
+    local page_size="${4:-$PAGE_SIZE}"
+    
+    # Get all matching words
+    local all_words=$(get_all_words "$pattern" "$pos")
+    local total=$(echo "$all_words" | grep -c . || echo 0)
+    
+    if [[ $total -eq 0 ]]; then
+        echo -e "${RED}No words found matching '$pattern'${NC}"
+        return 1
+    fi
+    
+    local total_pages=$(( (total + page_size - 1) / page_size ))
+    
+    # Validate page number
+    if [[ $page -lt 1 ]]; then
+        page=1
+    elif [[ $page -gt $total_pages ]]; then
+        page=$total_pages
+    fi
+    
+    local start=$(( (page - 1) * page_size + 1 ))
+    local end=$(( page * page_size ))
+    
+    # Header
+    echo -e "${BOLD}${MAGENTA}"
+    echo "╔════════════════════════════════════════════════════════════╗"
+    if [[ -n "$pattern" ]]; then
+        printf "║  📚 WORD CATALOG - Pattern: %-30s ║\n" "'$pattern'"
+    else
+        echo "║  📚 WORD CATALOG - All Words                              ║"
+    fi
+    echo "╚════════════════════════════════════════════════════════════╝"
+    echo -e "${NC}"
+    
+    echo -e "${DIM}Category: $pos | Total: $total words | Page $page of $total_pages${NC}\n"
+    
+    # Display words with numbers
+    local words_page=$(echo "$all_words" | sed -n "${start},${end}p")
+    local num=$start
+    
+    echo -e "${BOLD}Words $start-$((end < total ? end : total)):${NC}\n"
+    
+    while IFS= read -r word; do
+        if [[ -n "$word" ]]; then
+            # Get brief info about the word
+            local pos_info=$(wn "$word" -over 2>/dev/null | grep -oE "(noun|verb|adj|adv)" | sort -u | tr '\n' ',' | sed 's/,$//')
+            if [[ -n "$pos_info" ]]; then
+                printf "  ${GREEN}%4d.${NC} %-25s ${DIM}[%s]${NC}\n" "$num" "$word" "$pos_info"
+            else
+                printf "  ${GREEN}%4d.${NC} %s\n" "$num" "$word"
+            fi
+            ((num++))
+        fi
+    done <<< "$words_page"
+    
+    # Navigation help
+    echo ""
+    echo -e "${DIM}────────────────────────────────────────────────────────────${NC}"
+    echo -e "${BOLD}Navigation:${NC}"
+    echo -e "  ${CYAN}define -b '$pattern' $((page+1))${NC}     → Next page"
+    echo -e "  ${CYAN}define -b '$pattern' $((page-1))${NC}     → Previous page"
+    echo -e "  ${CYAN}define -b '$pattern' 1 noun${NC}  → Filter by noun"
+    echo -e "  ${CYAN}define <word>${NC}              → Get definition"
+    echo ""
+}
+
+# Interactive browse mode
+interactive_browse() {
+    local pattern="${1:-}"
+    local page=1
+    local pos="all"
+    
+    while true; do
+        clear
+        browse_words "$pattern" "$page" "$pos"
+        
+        echo -e "${BOLD}Commands:${NC} [n]ext [p]rev [g]o to page [f]ilter [d]efine word [q]uit"
+        echo -n "> "
+        read -r cmd arg
+        
+        case "$cmd" in
+            n|next) ((page++)) ;;
+            p|prev) ((page--)); [[ $page -lt 1 ]] && page=1 ;;
+            g|goto) [[ -n "$arg" ]] && page=$arg ;;
+            f|filter) 
+                echo -n "Enter pattern: "
+                read -r pattern
+                page=1
+                ;;
+            d|define)
+                if [[ -n "$arg" ]]; then
+                    clear
+                    get_definition "$arg"
+                    echo -e "\nPress Enter to continue..."
+                    read -r
+                fi
+                ;;
+            q|quit|exit) break ;;
+            [0-9]*)
+                # If number entered, treat as page
+                page=$cmd
+                ;;
+        esac
+    done
+}
+
+# Search words starting with pattern
+words_starting() {
+    local pattern="$1"
+    local page="${2:-1}"
+    
+    header "🔤 WORDS STARTING WITH: $pattern"
+    
+    local words=$(get_all_words "^$pattern")
+    local total=$(echo "$words" | grep -c . || echo 0)
+    local total_pages=$(( (total + PAGE_SIZE - 1) / PAGE_SIZE ))
+    local start=$(( (page - 1) * PAGE_SIZE + 1 ))
+    local end=$(( page * PAGE_SIZE ))
+    
+    echo -e "${DIM}Found $total words | Page $page of $total_pages${NC}\n"
+    
+    echo "$words" | sed -n "${start},${end}p" | nl -v $start | while read -r num word; do
+        printf "  ${GREEN}%4d.${NC} %s\n" "$num" "$word"
+    done
+    
+    echo ""
+    echo -e "${DIM}Use: define -b '^$pattern' $((page+1)) for next page${NC}"
+}
+
+# Search words ending with pattern
+words_ending() {
+    local pattern="$1"
+    local page="${2:-1}"
+    
+    header "🔤 WORDS ENDING WITH: $pattern"
+    
+    local words=$(get_all_words "${pattern}$")
+    local total=$(echo "$words" | grep -c . || echo 0)
+    local total_pages=$(( (total + PAGE_SIZE - 1) / PAGE_SIZE ))
+    local start=$(( (page - 1) * PAGE_SIZE + 1 ))
+    local end=$(( page * PAGE_SIZE ))
+    
+    echo -e "${DIM}Found $total words | Page $page of $total_pages${NC}\n"
+    
+    echo "$words" | sed -n "${start},${end}p" | nl -v $start | while read -r num word; do
+        printf "  ${GREEN}%4d.${NC} %s\n" "$num" "$word"
+    done
+    
+    echo ""
+    echo -e "${DIM}Use: define -b '${pattern}\$' $((page+1)) for next page${NC}"
+}
+
+# Search words containing pattern
+words_containing() {
+    local pattern="$1"
+    local page="${2:-1}"
+    
+    header "🔤 WORDS CONTAINING: $pattern"
+    
+    local words=$(get_all_words "$pattern")
+    local total=$(echo "$words" | grep -c . || echo 0)
+    local total_pages=$(( (total + PAGE_SIZE - 1) / PAGE_SIZE ))
+    local start=$(( (page - 1) * PAGE_SIZE + 1 ))
+    local end=$(( page * PAGE_SIZE ))
+    
+    echo -e "${DIM}Found $total words | Page $page of $total_pages${NC}\n"
+    
+    echo "$words" | sed -n "${start},${end}p" | nl -v $start | while read -r num word; do
+        printf "  ${GREEN}%4d.${NC} %s\n" "$num" "$word"
+    done
+    
+    echo ""
+    echo -e "${DIM}Use: define -b '$pattern' $((page+1)) for next page${NC}"
+}
+
+# Random word
+random_word() {
+    local pos="${1:-all}"
+    local count="${2:-1}"
+    
+    header "🎲 RANDOM WORD(S)"
+    
+    local words=$(get_all_words "" "$pos" | shuf | head -n "$count")
+    
+    echo "$words" | while read -r word; do
+        echo -e "${BOLD}${GREEN}► $word${NC}"
+        wn "$word" -over 2>/dev/null | head -10
+        echo ""
+    done
+}
+
+# Word of the day (based on date)
+word_of_day() {
+    header "📅 WORD OF THE DAY"
+    
+    local day_num=$(date +%j)  # Day of year
+    local total=$(get_all_words | wc -l)
+    local word_index=$((day_num % total + 1))
+    local word=$(get_all_words | sed -n "${word_index}p")
+    
+    echo -e "${BOLD}${MAGENTA}✨ $word${NC}\n"
+    get_definition "$word"
+}
+
+# Statistics about the dictionary
+dict_stats() {
+    header "📊 DICTIONARY STATISTICS"
+    
+    local nouns=$(wc -l < "$WN_DATA/index.noun" 2>/dev/null || echo 0)
+    local verbs=$(wc -l < "$WN_DATA/index.verb" 2>/dev/null || echo 0)
+    local adjs=$(wc -l < "$WN_DATA/index.adj" 2>/dev/null || echo 0)
+    local advs=$(wc -l < "$WN_DATA/index.adv" 2>/dev/null || echo 0)
+    local total=$((nouns + verbs + adjs + advs))
+    
+    echo -e "${BOLD}WordNet 3.1 Database:${NC}\n"
+    printf "  ${GREEN}Nouns:${NC}      %'d words\n" "$nouns"
+    printf "  ${GREEN}Verbs:${NC}      %'d words\n" "$verbs"
+    printf "  ${GREEN}Adjectives:${NC} %'d words\n" "$adjs"
+    printf "  ${GREEN}Adverbs:${NC}    %'d words\n" "$advs"
+    echo -e "  ${DIM}─────────────────────${NC}"
+    printf "  ${BOLD}Total:${NC}      %'d entries\n" "$total"
+    echo ""
+    
+    local db_size=$(du -sh "$WN_DATA" 2>/dev/null | cut -f1)
+    echo -e "${BOLD}Database size:${NC} $db_size"
+    echo -e "${BOLD}Location:${NC} $WN_DATA"
+    echo -e "${BOLD}Define version:${NC} $VERSION"
+}
+
+# Get definition (overview)
+get_definition() {
+    local word="$1"
+    header "📖 DEFINITION: $word"
+    
+    local result=$(wn "$word" -over 2>/dev/null)
+    if [[ -n "$result" ]]; then
+        echo "$result" | while IFS= read -r line; do
+            if [[ "$line" =~ ^Overview ]]; then
+                echo -e "${BOLD}$line${NC}"
+            elif [[ "$line" =~ ^[0-9]+\. ]]; then
+                echo -e "${GREEN}$line${NC}"
+            else
+                echo "$line"
+            fi
+        done
+    else
+        echo -e "${RED}Word not found in WordNet database.${NC}"
+        suggest_spelling "$word"
+    fi
+}
+
+# Get synonyms
+get_synonyms() {
+    local word="$1"
+    header "🔄 SYNONYMS: $word"
+    
+    local found=false
+    
+    for pos in n v a r; do
+        local result=$(wn "$word" -syns$pos 2>/dev/null | grep -v "^$" | tail -n +2)
+        if [[ -n "$result" ]]; then
+            found=true
+            case $pos in
+                n) subheader "Noun synonyms:" ;;
+                v) subheader "Verb synonyms:" ;;
+                a) subheader "Adjective synonyms:" ;;
+                r) subheader "Adverb synonyms:" ;;
+            esac
+            echo "$result" | sed 's/^/  /'
+        fi
+    done
+    
+    if ! $found; then
+        echo -e "${YELLOW}No synonyms found.${NC}"
+    fi
+}
+
+# Get antonyms
+get_antonyms() {
+    local word="$1"
+    header "↔️  ANTONYMS: $word"
+    
+    local found=false
+    
+    for pos in n v a r; do
+        local result=$(wn "$word" -ants$pos 2>/dev/null | grep -v "^$" | tail -n +2)
+        if [[ -n "$result" ]]; then
+            found=true
+            case $pos in
+                n) subheader "Noun antonyms:" ;;
+                v) subheader "Verb antonyms:" ;;
+                a) subheader "Adjective antonyms:" ;;
+                r) subheader "Adverb antonyms:" ;;
+            esac
+            echo "$result" | sed 's/^/  /'
+        fi
+    done
+    
+    if ! $found; then
+        echo -e "${YELLOW}No antonyms found.${NC}"
+    fi
+}
+
+# Get grammar info (frames, familiarity)
+get_grammar() {
+    local word="$1"
+    header "📝 GRAMMAR INFO: $word"
+    
+    # Part of speech info
+    subheader "Parts of Speech:"
+    local pos_info=$(wn "$word" -over 2>/dev/null | head -5)
+    if [[ -n "$pos_info" ]]; then
+        echo "$pos_info" | sed 's/^/  /'
+    fi
+    
+    # Verb frames (how verbs are used in sentences)
+    local frames=$(wn "$word" -framv 2>/dev/null | grep -v "^$" | tail -n +2)
+    if [[ -n "$frames" ]]; then
+        echo ""
+        subheader "Verb Sentence Frames:"
+        echo "$frames" | sed 's/^/  /'
+    fi
+    
+    # Familiarity/frequency
+    for pos in n v a r; do
+        local faml=$(wn "$word" -faml$pos 2>/dev/null | grep -v "^$" | tail -n +2)
+        if [[ -n "$faml" ]]; then
+            echo ""
+            case $pos in
+                n) subheader "Noun frequency:" ;;
+                v) subheader "Verb frequency:" ;;
+                a) subheader "Adjective frequency:" ;;
+                r) subheader "Adverb frequency:" ;;
+            esac
+            echo "$faml" | sed 's/^/  /'
+        fi
+    done
+}
+
+# Check spelling
+check_spelling() {
+    local word="$1"
+    header "✏️  SPELLING CHECK: $word"
+    
+    # Check if aspell is available
+    if ! command -v aspell &>/dev/null; then
+        echo -e "${YELLOW}Warning: aspell not installed. Skipping spell check.${NC}"
+        return
+    fi
+    
+    # English spelling check with aspell
+    local aspell_result=$(echo "$word" | aspell -a 2>/dev/null | tail -n +2 | head -1)
+    
+    if [[ "$aspell_result" == "*" ]]; then
+        echo -e "${GREEN}✓ '$word' is spelled correctly (English)${NC}"
+    elif [[ "$aspell_result" =~ ^\& ]]; then
+        echo -e "${YELLOW}⚠ '$word' may be misspelled${NC}"
+        echo ""
+        subheader "Suggestions:"
+        echo "$aspell_result" | sed 's/^& [^ ]* [0-9]* [0-9]*: //' | tr ',' '\n' | sed 's/^ /  • /'
+    elif [[ "$aspell_result" =~ ^\# ]]; then
+        echo -e "${RED}✗ '$word' not found, no suggestions${NC}"
+    else
+        echo -e "${GREEN}✓ Word appears correct${NC}"
+    fi
+    
+    # Spanish check if available
+    if aspell dump dicts 2>/dev/null | grep -q "^es"; then
+        echo ""
+        local es_result=$(echo "$word" | aspell -a -d es 2>/dev/null | tail -n +2 | head -1)
+        if [[ "$es_result" == "*" ]]; then
+            echo -e "${GREEN}✓ '$word' es correcto (Español)${NC}"
+        fi
+    fi
+}
+
+# Get related words (hypernyms/hyponyms)
+get_related() {
+    local word="$1"
+    header "🔗 RELATED WORDS: $word"
+    
+    # Hypernyms (more general terms)
+    local hyper=$(wn "$word" -hypen 2>/dev/null | grep -v "^$" | tail -n +2)
+    if [[ -n "$hyper" ]]; then
+        subheader "Hypernyms (more general):"
+        echo "$hyper" | sed 's/^/  /'
+    fi
+    
+    local hyperv=$(wn "$word" -hypev 2>/dev/null | grep -v "^$" | tail -n +2)
+    if [[ -n "$hyperv" ]]; then
+        subheader "Verb hypernyms:"
+        echo "$hyperv" | sed 's/^/  /'
+    fi
+    
+    # Hyponyms (more specific terms)
+    local hypo=$(wn "$word" -hypon 2>/dev/null | grep -v "^$" | tail -n +2)
+    if [[ -n "$hypo" ]]; then
+        echo ""
+        subheader "Hyponyms (more specific):"
+        echo "$hypo" | sed 's/^/  /'
+    fi
+    
+    local hypov=$(wn "$word" -hypov 2>/dev/null | grep -v "^$" | tail -n +2)
+    if [[ -n "$hypov" ]]; then
+        subheader "Verb hyponyms:"
+        echo "$hypov" | sed 's/^/  /'
+    fi
+    
+    # Holonyms (part of)
+    local holo=$(wn "$word" -holon 2>/dev/null | grep -v "^$" | tail -n +2)
+    if [[ -n "$holo" ]]; then
+        echo ""
+        subheader "Part of (holonyms):"
+        echo "$holo" | sed 's/^/  /'
+    fi
+    
+    # Meronyms (parts)
+    local mero=$(wn "$word" -meron 2>/dev/null | grep -v "^$" | tail -n +2)
+    if [[ -n "$mero" ]]; then
+        echo ""
+        subheader "Has parts (meronyms):"
+        echo "$mero" | sed 's/^/  /'
+    fi
+}
+
+# Semantic tree
+get_tree() {
+    local word="$1"
+    header "🌳 SEMANTIC TREE: $word"
+    
+    local tree_n=$(wn "$word" -treen 2>/dev/null | grep -v "^$")
+    local tree_v=$(wn "$word" -treev 2>/dev/null | grep -v "^$")
+    
+    if [[ -n "$tree_n" ]]; then
+        subheader "Noun hierarchy:"
+        echo "$tree_n" | head -30
+        local lines=$(echo "$tree_n" | wc -l)
+        if [[ $lines -gt 30 ]]; then
+            echo -e "${YELLOW}  ... ($((lines - 30)) more lines)${NC}"
+        fi
+    fi
+    
+    if [[ -n "$tree_v" ]]; then
+        echo ""
+        subheader "Verb hierarchy:"
+        echo "$tree_v" | head -30
+        local lines=$(echo "$tree_v" | wc -l)
+        if [[ $lines -gt 30 ]]; then
+            echo -e "${YELLOW}  ... ($((lines - 30)) more lines)${NC}"
+        fi
+    fi
+    
+    if [[ -z "$tree_n" && -z "$tree_v" ]]; then
+        echo -e "${YELLOW}No semantic tree available for '$word'${NC}"
+    fi
+}
+
+# Suggest similar words for misspelled input
+suggest_spelling() {
+    local word="$1"
+    
+    if ! command -v aspell &>/dev/null; then
+        return
+    fi
+    
+    local suggestions=$(echo "$word" | aspell -a 2>/dev/null | tail -n +2 | head -1)
+    
+    if [[ "$suggestions" =~ ^\& ]]; then
+        echo ""
+        subheader "Did you mean:"
+        echo "$suggestions" | sed 's/^& [^ ]* [0-9]* [0-9]*: //' | tr ',' '\n' | head -5 | sed 's/^ /  • /'
+    fi
+}
+
+# Full analysis
+get_full() {
+    local word="$1"
+    echo -e "${BOLD}${MAGENTA}"
+    echo "╔════════════════════════════════════════════════════════════╗"
+    echo "║         COMPLETE WORD ANALYSIS: $word"
+    echo "╚════════════════════════════════════════════════════════════╝"
+    echo -e "${NC}"
+    
+    get_definition "$word"
+    get_synonyms "$word"
+    get_antonyms "$word"
+    get_grammar "$word"
+    get_related "$word"
+    check_spelling "$word"
+}
+
+# Show usage
+usage() {
+    cat << EOF
+${BOLD}DEFINE v${VERSION}${NC} - Advanced Offline Dictionary Tool
+${DIM}https://github.com/sazardev/define${NC}
+
+Uses WordNet (155,000+ words), aspell, and hunspell
+
+${BOLD}USAGE:${NC}
+    define [OPTIONS] <word>
+    define <word>              # Quick definition (default)
+
+${BOLD}DEFINITION OPTIONS:${NC}
+    -d, --define      Full definition with examples
+    -s, --synonyms    Show synonyms by part of speech
+    -a, --antonyms    Show antonyms
+    -g, --grammar     Grammar info (verb frames, frequency)
+    -c, --spell       Check spelling (English & Spanish)
+    -r, --related     Related words (hypernyms, hyponyms, etc.)
+    -t, --tree        Show semantic hierarchy tree
+    -f, --full        Complete analysis (all of the above)
+
+${BOLD}BROWSE & EXPLORE OPTIONS:${NC}
+    -b, --browse <pattern> [page] [pos]
+                      Browse words matching pattern with pagination
+                      pos: noun, verb, adj, adv, all (default: all)
+    
+    -B, --browse-interactive [pattern]
+                      Interactive browsing mode with navigation
+    
+    --starts <prefix> [page]
+                      Words starting with prefix
+    
+    --ends <suffix> [page]
+                      Words ending with suffix
+    
+    --contains <text> [page]
+                      Words containing text
+    
+    --random [pos] [count]
+                      Get random word(s), optionally by part of speech
+    
+    --wotd            Word of the day
+    
+    --stats           Dictionary statistics
+    
+    -v, --version     Show version
+    -h, --help        Show this help message
+
+${BOLD}EXAMPLES:${NC}
+    define love                    # Quick definition
+    define -s happy                # Synonyms of "happy"
+    define -f computer             # Full analysis
+    define --spell recieve         # Check spelling
+    
+    ${CYAN}# Browse & Explore:${NC}
+    define -b love                 # Words containing "love" (page 1)
+    define -b love 2               # Words containing "love" (page 2)
+    define -b "^un" 1 adj          # Adjectives starting with "un"
+    define --starts pre            # Words starting with "pre"
+    define --ends tion             # Words ending with "tion"
+    define --contains work         # Words containing "work"
+    define --random                # Random word
+    define --random verb 5         # 5 random verbs
+    define --wotd                  # Word of the day
+    define --stats                 # Database statistics
+    define -B                      # Interactive browse mode
+
+${BOLD}PATTERN TIPS:${NC}
+    ^love      Words starting with "love"
+    love\$      Words ending with "love"
+    love       Words containing "love"
+    ^..tion\$   Words with pattern (regex supported)
+
+${BOLD}DATABASE:${NC}
+    WordNet 3.1 - 155,000+ words, 117,000+ synsets
+    Location: /usr/share/wordnet/
+
+EOF
+}
+
+# Show version
+show_version() {
+    echo "define version $VERSION"
+    echo "https://github.com/sazardev/define"
+}
+
+# Main
+main() {
+    # Check dependencies
+    check_dependencies
+    
+    if [[ $# -eq 0 ]]; then
+        usage
+        exit 0
+    fi
+    
+    local option=""
+    local word=""
+    local page=1
+    local pos="all"
+    local count=1
+    
+    # Parse arguments
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            -v|--version)
+                show_version
+                exit 0
+                ;;
+            -d|--define)
+                option="define"
+                shift
+                ;;
+            -s|--synonyms)
+                option="synonyms"
+                shift
+                ;;
+            -a|--antonyms)
+                option="antonyms"
+                shift
+                ;;
+            -g|--grammar)
+                option="grammar"
+                shift
+                ;;
+            -c|--spell)
+                option="spell"
+                shift
+                ;;
+            -r|--related)
+                option="related"
+                shift
+                ;;
+            -t|--tree)
+                option="tree"
+                shift
+                ;;
+            -f|--full)
+                option="full"
+                shift
+                ;;
+            -b|--browse)
+                option="browse"
+                shift
+                [[ $# -gt 0 && ! "$1" =~ ^- ]] && { word="$1"; shift; }
+                [[ $# -gt 0 && "$1" =~ ^[0-9]+$ ]] && { page="$1"; shift; }
+                [[ $# -gt 0 && ! "$1" =~ ^- ]] && { pos="$1"; shift; }
+                ;;
+            -B|--browse-interactive)
+                option="interactive"
+                shift
+                [[ $# -gt 0 && ! "$1" =~ ^- ]] && { word="$1"; shift; }
+                ;;
+            --starts)
+                option="starts"
+                shift
+                [[ $# -gt 0 && ! "$1" =~ ^- ]] && { word="$1"; shift; }
+                [[ $# -gt 0 && "$1" =~ ^[0-9]+$ ]] && { page="$1"; shift; }
+                ;;
+            --ends)
+                option="ends"
+                shift
+                [[ $# -gt 0 && ! "$1" =~ ^- ]] && { word="$1"; shift; }
+                [[ $# -gt 0 && "$1" =~ ^[0-9]+$ ]] && { page="$1"; shift; }
+                ;;
+            --contains)
+                option="contains"
+                shift
+                [[ $# -gt 0 && ! "$1" =~ ^- ]] && { word="$1"; shift; }
+                [[ $# -gt 0 && "$1" =~ ^[0-9]+$ ]] && { page="$1"; shift; }
+                ;;
+            --random)
+                option="random"
+                shift
+                [[ $# -gt 0 && ! "$1" =~ ^- ]] && { pos="$1"; shift; }
+                [[ $# -gt 0 && "$1" =~ ^[0-9]+$ ]] && { count="$1"; shift; }
+                ;;
+            --wotd)
+                option="wotd"
+                shift
+                ;;
+            --stats)
+                option="stats"
+                shift
+                ;;
+            -*)
+                echo -e "${RED}Unknown option: $1${NC}"
+                usage
+                exit 1
+                ;;
+            *)
+                word="$1"
+                shift
+                # Check for page number after word
+                [[ $# -gt 0 && "$1" =~ ^[0-9]+$ ]] && { page="$1"; shift; }
+                ;;
+        esac
+    done
+    
+    # Execute based on option
+    case "$option" in
+        "define")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            get_definition "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "synonyms")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            get_synonyms "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "antonyms")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            get_antonyms "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "grammar")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            get_grammar "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "spell")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            check_spelling "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "related")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            get_related "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "tree")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            get_tree "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "full")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No word provided${NC}"; exit 1; }
+            get_full "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            ;;
+        "browse")
+            browse_words "$word" "$page" "$pos"
+            ;;
+        "interactive")
+            interactive_browse "$word"
+            ;;
+        "starts")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No prefix provided${NC}"; exit 1; }
+            words_starting "$word" "$page"
+            ;;
+        "ends")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No suffix provided${NC}"; exit 1; }
+            words_ending "$word" "$page"
+            ;;
+        "contains")
+            [[ -z "$word" ]] && { echo -e "${RED}Error: No text provided${NC}"; exit 1; }
+            words_containing "$word" "$page"
+            ;;
+        "random")
+            random_word "$pos" "$count"
+            ;;
+        "wotd")
+            word_of_day
+            ;;
+        "stats")
+            dict_stats
+            ;;
+        "")
+            # Default: quick definition
+            if [[ -n "$word" ]]; then
+                get_definition "$(echo "$word" | tr '[:upper:]' '[:lower:]')"
+            else
+                usage
+            fi
+            ;;
+    esac
+}
+
+main "$@"
